@@ -1,96 +1,40 @@
 name: Release
-
 on:
   push:
-    tags:
-      - 'v*'
-
+    tags: ['v*']
 permissions:
-  contents: write
-
+  contents: read
 jobs:
-  release:
-    name: Create Release
-    runs-on: ubuntu-latest
+  binaries:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      - shell: bash
+        run: |
+          mkdir dist
+          bin=poly2block
+          if [[ "$RUNNER_OS" == Windows ]]; then bin=poly2block.exe; fi
+          "target/release/$bin" palette dist/vanilla.json
+          cp "target/release/$bin" LICENSE README.md dist/
+          tar czf "poly2block-$RUNNER_OS-$RUNNER_ARCH.tar.gz" -C dist .
+      - uses: actions/upload-artifact@v4
         with:
-          fetch-depth: 0
-      
-      - name: Set up Go
-        uses: actions/setup-go@v5
+          name: poly2block-${{ runner.os }}-${{ runner.arch }}
+          path: poly2block-*.tar.gz
+  publish:
+    needs: binaries
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
         with:
-          go-version: '1.24'
-      
-      - name: Build CLI for multiple platforms
-        run: |
-          mkdir -p dist
-          
-          # Linux AMD64
-          cd cmd/poly2block
-          GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o ../../dist/poly2block-linux-amd64
-          
-          # Linux ARM64
-          GOOS=linux GOARCH=arm64 go build -ldflags="-s -w" -o ../../dist/poly2block-linux-arm64
-          
-          # macOS AMD64
-          GOOS=darwin GOARCH=amd64 go build -ldflags="-s -w" -o ../../dist/poly2block-darwin-amd64
-          
-          # macOS ARM64
-          GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w" -o ../../dist/poly2block-darwin-arm64
-          
-          # Windows AMD64
-          GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o ../../dist/poly2block-windows-amd64.exe
-          
-          cd ../..
-      
-      - name: Build WASM
-        run: |
-          cd wasm
-          GOOS=js GOARCH=wasm go build -ldflags="-s -w" -o ../dist/poly2block.wasm
-          cp "$(go env GOROOT)/misc/wasm/wasm_exec.js" ../dist/
-          cd ..
-      
-      - name: Generate vanilla palette
-        run: |
-          cd cmd/poly2block
-          go build -o poly2block
-          ./poly2block generate-palette --output ../../dist/vanilla-palette.msgpack
-          cd ../..
-      
-      - name: Create archives
-        run: |
-          cd dist
-          
-          # Linux AMD64
-          tar czf poly2block-linux-amd64.tar.gz poly2block-linux-amd64
-          
-          # Linux ARM64
-          tar czf poly2block-linux-arm64.tar.gz poly2block-linux-arm64
-          
-          # macOS AMD64
-          tar czf poly2block-darwin-amd64.tar.gz poly2block-darwin-amd64
-          
-          # macOS ARM64
-          tar czf poly2block-darwin-arm64.tar.gz poly2block-darwin-arm64
-          
-          # Windows AMD64
-          zip poly2block-windows-amd64.zip poly2block-windows-amd64.exe
-          
-          # WASM
-          zip poly2block-wasm.zip poly2block.wasm wasm_exec.js
-          
-          cd ..
-      
-      - name: Create Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            dist/*.tar.gz
-            dist/*.zip
-            dist/vanilla-palette.msgpack
-          generate_release_notes: true
-          draft: false
-          prerelease: false
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes poly2block-*.tar.gz
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
